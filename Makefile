@@ -19,7 +19,8 @@ install-spark:
 
 # AoU Dataproc: BRPMatch only. --no-deps keeps the cluster's own pyspark;
 # its other deps (numpy, pandas, scipy, scikit-learn, matplotlib) ship with the image.
-BRPMATCH_REF := 81062b49bd7fb87c7c3078a190e12c8118a8e29f
+# optional-l2-normalize branch (81062b4 + l2_normalize option)
+BRPMATCH_REF := 36ea8b636ab72d72023c0efeb0e920ed00d6f27b
 install-brpmatch:
 	python -m pip install --no-deps "brpmatch @ git+https://github.com/oneilsh/brpmatch.git@$(BRPMATCH_REF)"
 

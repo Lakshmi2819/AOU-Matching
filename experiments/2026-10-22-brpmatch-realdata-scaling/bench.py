@@ -293,7 +293,11 @@ def run(r):
     tp, cp, thr = r["treated_pct"], r["control_pct"], r["threshold"]
     k_nn = r.get("n_neighbors", cfg.get("n_neighbors", 5))
     mult = r.get("bucket_length_multiplier", cfg.get("bucket_length_multiplier", 1.0))
-    label = f"[run t{tp}% c{cp}% thr{thr} k{k_nn} m{mult:g}]"
+    # l2_normalize needs brpmatch's optional-l2-normalize branch; only passed
+    # when a run sets it, so other runs work with any brpmatch version.
+    l2 = r.get("l2_normalize")
+    extra = {} if l2 is None else {"l2_normalize": l2}
+    label = f"[run t{tp}% c{cp}% thr{thr} k{k_nn} m{mult:g}{'' if l2 in (None, True) else ' noL2'}]"
     sub = feats.filter(
         ((F.col("treat__treat") == 1) & keep_share("person_id__id", tp))
         | ((F.col("treat__treat") == 0) & keep_share("person_id__id", cp))
@@ -312,6 +316,7 @@ def run(r):
         num_patients_trigger_rebucket=thr,
         seed=cfg.get("seed", 42),
         verbose=False,  # its per-bucket printout can include small counts
+        **extra,
     )
     units = units.cache()
     n_matched = units.filter(F.col("is_treated") & (F.col("weight") > 0)).count()
@@ -328,8 +333,12 @@ def run(r):
     # a base length above 1 only splits people by the sign of each projection,
     # and finer buckets come only from rebucketing at the threshold.
     base_len = 5 * (n_t + n_c) ** (-1 / feat_dim) * mult
-    print(f"{label} [buckets] base bucket length {base_len:.2f} ({feat_dim} features; "
-          f"projections lie in [-1, 1])")
+    if l2 is False:
+        print(f"{label} [buckets] base bucket length {base_len:.2f} x data spread "
+              f"({feat_dim} features; no L2 normalization)")
+    else:
+        print(f"{label} [buckets] base bucket length {base_len:.2f} ({feat_dim} features; "
+              f"projections lie in [-1, 1])")
     for line in format_bucket_stats(collect_bucket_stats(bstats), min_cell, n_total=n_t + n_c,
                                     n_treated=n_t, inclusive=True):
         print(line.replace("[buckets]", f"{label} [buckets]", 1))
