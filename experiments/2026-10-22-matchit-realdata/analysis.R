@@ -8,6 +8,9 @@
 #      match with MatchIt (nearest, Mahalanobis, exact on gender), and report
 #      match rate, max |SMD| (brpmatch's definition), and wall time. A run may
 #      set m_order (e.g. closest) and caliper (covariate: width in SDs).
+#   3. A run with save_pairs: <path> also writes its pairs (treated person_id,
+#      control person_id) to that file, for the BRPMatch benchmark to compare
+#      against. Row-level: keep it under data/ (gitignored), on the cluster.
 # Row-level data stays in memory; only aggregates are printed. Participant
 # counts from 1 to min_cell-1 are suppressed.
 suppressPackageStartupMessages({ library(DBI); library(yaml); library(MatchIt) })
@@ -132,5 +135,15 @@ for (r in cfg$runs) {
               label, fmt_n(n_t), fmt_n(n_c), n_c / max(n_t, 1), rate,
               max(abs(s_before)), max(abs(s_after)), worst, secs))
   last[[setting]] <- list(n_t = n_t, n_c = n_c, secs = max(secs, 0.01))
+
+  if (length(r$save_pairs)) {
+    mm <- m$match.matrix[, 1]
+    mm <- mm[!is.na(mm)]
+    pairs <- data.frame(treated_id = d[names(mm), "person_id"], control_id = d[mm, "person_id"])
+    dir.create(dirname(r$save_pairs), recursive = TRUE, showWarnings = FALSE)
+    write.csv(pairs, r$save_pairs, row.names = FALSE)
+    cat(sprintf("%s pairs for %s matched treated written to %s (row-level; stays on this machine)\n",
+                label, fmt_n(nrow(pairs)), r$save_pairs))
+  }
 }
 cat("[bench] DONE\n")

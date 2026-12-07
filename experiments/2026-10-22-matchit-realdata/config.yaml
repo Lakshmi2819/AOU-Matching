@@ -24,14 +24,21 @@ with_replacement: false
 # Mahalanobis. caliper (optional): covariate -> width in standard deviations
 # (std.caliper); treated with no control inside every caliper go unmatched.
 #
-# Current step: can MatchIt be pushed toward better matches, and at what cost
-# in match rate? Four settings on the 5% subset (BRPMatch there: 56.6%
-# matched, max |SMD| 0.576).
+# save_pairs (optional): write the run's pairs (treated, control person_id) to
+# this path for the BRPMatch benchmark's comparison. Row-level: keep it under
+# data/ (gitignored); it never leaves the cluster.
+#
+# Current step (Shawn, 2026-12-07): are the treated BRPMatch leaves unmatched
+# just very bad matches in MatchIt? Default MatchIt on the 25% subset, pairs
+# saved; then run brpmatch-realdata-scaling (compare_matchit) on the same
+# cluster.
 runs:
-  - {treated_pct: 5, control_pct: 5}
-  - {treated_pct: 5, control_pct: 5, m_order: closest}
-  - {treated_pct: 5, control_pct: 5, caliper: {year_of_birth: 0.2, log_conditions: 0.2}}
-  - {treated_pct: 5, control_pct: 5, m_order: closest, caliper: {year_of_birth: 0.2, log_conditions: 0.2}}
+  - {treated_pct: 25, control_pct: 25, save_pairs: data/matchit_pairs_t25_c25.csv}
+  # Done 2026-11-14 (order and calipers on the 5% subset; see README):
+  # - {treated_pct: 5, control_pct: 5}
+  # - {treated_pct: 5, control_pct: 5, m_order: closest}
+  # - {treated_pct: 5, control_pct: 5, caliper: {year_of_birth: 0.2, log_conditions: 0.2}}
+  # - {treated_pct: 5, control_pct: 5, m_order: closest, caliper: {year_of_birth: 0.2, log_conditions: 0.2}}
   # Done 2026-10-22 (size ladder, default settings; see README):
   # - {treated_pct: 1, control_pct: 1}
   # - {treated_pct: 5, control_pct: 5}

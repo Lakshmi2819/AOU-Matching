@@ -22,6 +22,8 @@
        - capacity across the whole cohort (ignoring buckets): sum over cells of
          min(unmatched treated, unused controls), at each configured
          granularity, next to the unmatched total and the in-bucket loss.
+     A run with compare_matchit: <path> also describes who MatchIt pairs
+     BRPMatch's unmatched treated with (see compare_matchit()).
 
 Aggregate output only; participant counts from 1 to min_cell (inclusive) are
 suppressed and shown as "≤min_cell".
@@ -200,6 +202,114 @@ def diagnose(sub, units, bstats, cols, n_t, n_matched, label):
         left.unpersist()
 
 
+def compare_matchit(sub, units, pairs, path, cols, label):
+    """Who are BRPMatch's unmatched treated matched to in MatchIt?
+
+    path holds MatchIt's pairs for the same subset (treated_id, control_id;
+    written by experiments/2026-10-22-matchit-realdata with save_pairs). It is
+    row-level and is only read here, never printed. MatchIt's pairs are split
+    by what BRPMatch did with the treated person, and each group is described
+    by pair distances: Mahalanobis on match()'s features (covariance of this
+    subset), per-covariate |difference| in SDs, the share within 0.2 SD on
+    birth year and conditions (the MatchIt caliper run), the share with the
+    same race and ethnicity, and the max |SMD| of the group's pairs.
+    BRPMatch's own pairs are described the same way, for reference.
+    """
+    import numpy as np
+    import pandas as pd
+    from pyspark.ml.feature import VectorAssembler
+    from pyspark.mllib.linalg import Vectors as MLlibVectors
+    from pyspark.mllib.linalg.distributed import RowMatrix
+
+    if not Path(path).exists():
+        print(f"{label} [vs MatchIt] skipped: {path} not found (run matchit-realdata with "
+              f"save_pairs on this cluster first)", flush=True)
+        return
+    spark = sub.sparkSession
+    mp = spark.createDataFrame(pd.read_csv(path, dtype="int64"))
+    x = sub.select(F.col("person_id__id").cast("long").alias("pid"), "treat__treat", *cols).cache()
+
+    # Whitening W (pseudo-inverse square root of the covariance), so the
+    # Mahalanobis distance is |(x_t - x_c) W|; one-hot columns are collinear.
+    vec = VectorAssembler(inputCols=cols, outputCol="v").transform(x).select("v")
+    cov = RowMatrix(vec.rdd.map(lambda row: MLlibVectors.fromML(row[0]))).computeCovariance().toArray()
+    vals, vecs = np.linalg.eigh(cov)
+    keep = vals > 1e-9 * vals.max()
+    w = vecs[:, keep] / np.sqrt(vals[keep])
+    sds = {c: float(np.sqrt(cov[i, i])) for i, c in enumerate(cols)}
+    nums = [f"{c}__num" for c in num_cols if f"{c}__num" in cols]
+    cats = [c for c in cols if c.endswith("__cat")]
+    cal = [f"{c}__num" for c in ("year_of_birth", "log_conditions") if f"{c}__num" in cols]
+
+    def describe(p):
+        """p: treated_id, control_id -> per-pair distances."""
+        t = x.select(*[F.col(c).alias(f"t_{c}") for c in ["pid"] + cols])
+        c_ = x.select(*[F.col(c).alias(f"c_{c}") for c in ["pid"] + cols])
+        d = (p.join(t, p.treated_id == t.t_pid).join(c_, p.control_id == c_.c_pid)
+             .select("treated_id", "control_id", *[(F.col(f"t_{c}") - F.col(f"c_{c}")).alias(f"d{i}")
+                                                   for i, c in enumerate(cols)]))
+        z = [sum((F.col(f"d{i}") * float(w[i, j]) for i in range(len(cols)) if abs(w[i, j]) > 1e-12),
+                 F.lit(0.0)) for j in range(w.shape[1])]
+        dist = F.sqrt(sum((zj * zj for zj in z), F.lit(0.0)))
+        sd_diff = {c: F.abs(F.col(f"d{cols.index(c)}")) / F.lit(sds[c] or 1.0) for c in nums}
+        within = F.lit(True)
+        for c in cal:
+            within = within & (sd_diff[c] <= 0.2)
+        same_cat = F.lit(True)
+        for c in cats:
+            same_cat = same_cat & (F.abs(F.col(f"d{cols.index(c)}")) < 1e-9)
+        return d.select("treated_id", "control_id", dist.alias("maha"),
+                        *[v.alias(f"sd_{c}") for c, v in sd_diff.items()],
+                        within.cast("int").alias("within"), same_cat.cast("int").alias("same_cat"))
+
+    def report(name, p):
+        p = describe(p).cache()
+        aggs = [F.count("*").alias("n"), F.sum("within").alias("within"),
+                F.sum("same_cat").alias("same_cat"),
+                F.percentile_approx("maha", [0.5, 0.9], 1000).alias("maha")]
+        aggs += [F.percentile_approx(f"sd_{c}", 0.5, 1000).alias(f"sd_{c}") for c in nums]
+        r = p.agg(*aggs).collect()[0]
+        n = r["n"] or 0
+        if n <= min_cell:
+            print(f"{label} [vs MatchIt] {name}: {fmt_n(n)} pairs; too few to describe", flush=True)
+            p.unpersist()
+            return
+        # Balance of the group's pairs: its treated vs their partners.
+        stacked = (p.select(F.col("treated_id").alias("pid")).join(x, "pid")
+                   .unionByName(p.select(F.col("control_id").alias("pid")).join(x, "pid")))
+        smd = smd_between(stacked, "treat__treat", cols)
+        worst = max(smd, key=lambda k: abs(smd[k]))
+        sd_txt = ", ".join(f"{c.rsplit('__', 1)[0]} {r[f'sd_{c}']:.2f}" for c in nums)
+        cal_txt = " and ".join(c.rsplit("__", 1)[0] for c in cal)
+        print(f"{label} [vs MatchIt] {name}: {fmt_n(n)} pairs; Mahalanobis distance median "
+              f"{r['maha'][0]:.2f}, p90 {r['maha'][1]:.2f}; median |difference| in SDs: {sd_txt}; "
+              f"within 0.2 SD on {cal_txt}: {share(r['within'] or 0, n)}; same race and ethnicity: "
+              f"{share(r['same_cat'] or 0, n)}; max |SMD| of these pairs {abs(smd[worst]):.3f} ({worst})",
+              flush=True)
+        p.unpersist()
+
+    brp = units.filter(F.col("is_treated")).select(
+        F.col("id").cast("long").alias("treated_id"), (F.col("weight") > 0).alias("brp_matched"))
+    mp = mp.join(brp, "treated_id").cache()
+    try:
+        n_both = mp.filter("brp_matched").count()
+        n_only_mi = mp.filter(~F.col("brp_matched")).count()
+        n_t = brp.count()
+        n_brp = brp.filter("brp_matched").count()
+        n_neither = n_t - n_brp - n_only_mi
+        print(f"{label} [vs MatchIt] of {fmt_n(n_t)} treated: matched by both {share(n_both, n_t)}; "
+              f"MatchIt only {share(n_only_mi, n_t)}; BRPMatch only {share(n_brp - n_both, n_t)}; "
+              f"neither {share(n_neither, n_t)}", flush=True)
+        report("MatchIt pairs, treated BRPMatch also matched", mp.filter("brp_matched"))
+        report("MatchIt pairs, treated BRPMatch left unmatched", mp.filter(~F.col("brp_matched")))
+        report("BRPMatch's own pairs (reference)",
+               pairs.select(F.col("person_id").cast("long").alias("treated_id"),
+                            F.col("match_person_id").cast("long").alias("control_id")))
+    finally:
+        mp.unpersist()
+        x.unpersist()
+
+
 def balance(feats, units, cols):
     """Max |SMD| before/after matching, computed with Spark aggregations.
 
@@ -311,7 +421,7 @@ def run(r):
     n_t, n_c = n["t"], n["n"] - n["t"]
 
     t0 = time.perf_counter()
-    units, _, bstats = match(
+    units, pairs, bstats = match(
         sub,
         feature_space=cfg.get("feature_space", "mahalanobis"),
         ratio_k=cfg.get("ratio_k", 1),
@@ -353,6 +463,9 @@ def run(r):
     if r.get("diagnostics", cfg.get("diagnostics", {}).get("enabled", True)):
         guarded("diagnostics", label,
                 lambda: diagnose(sub, units, bstats, feat_cols, n_t, n_matched, label))
+    if r.get("compare_matchit"):
+        guarded("MatchIt comparison", label,
+                lambda: compare_matchit(sub, units, pairs, r["compare_matchit"], feat_cols, label))
     units.unpersist()
     sub.unpersist()
 
