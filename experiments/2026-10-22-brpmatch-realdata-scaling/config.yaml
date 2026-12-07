@@ -21,22 +21,26 @@ n_neighbors: 5
 # One matching run per entry, on the same cached cohort. treated_pct /
 # control_pct keep people with person_id mod 100 < pct in each group (the
 # same rule as the MatchIt comparison, so both match identical subsets);
-# threshold = rebucket threshold; n_neighbors and bucket_length_multiplier
-# override the defaults above. A run that fails is reported and skipped.
+# threshold = rebucket threshold; n_neighbors, bucket_length_multiplier and
+# num_hash_tables (0 = no LSH bucketing) override the defaults above. A run
+# that fails is reported and skipped.
 #
-# Current step (branch brp-tuning): L2 normalization off vs on (Shawn's
-# point 4 from the 2026-11-16 call), on the 25% subset (51,368 treated /
-# 56,362 controls). match() normally scales vectors to unit length, so its
-# k-NN compares directions; l2_normalize: false uses true Mahalanobis
-# distance. Needs brpmatch's optional-l2-normalize branch (BRPMATCH_REF in
-# the Makefile). With L2 on, k5 / k10 here matched 55.1% / 57.6% (max |SMD|
-# 0.409 / 0.450); the k5 L2-on run is repeated as a same-session reference.
+# Current step (branch brp-tuning): no LSH bucketing, n_neighbors 5 / 20 / 50,
+# on the 25% subset (51,368 treated / 56,362 controls). Shawn (2026-12-07)
+# was surprised bigger buckets didn't raise the match rate. A long bucket
+# length alone can't give one bucket: match() still splits each exact group
+# by the sign of each of its 4 random projections (the 18 buckets at
+# threshold 40,000). num_hash_tables: 0 drops the projections, so each person
+# gets their true nearest controls within their gender group. L2 on, to
+# compare with the earlier sweeps (k5 / k10 matched 55.1% / 57.6%).
 runs:
-  - {treated_pct: 25, control_pct: 25, threshold: 10000, n_neighbors: 5}
-  - {treated_pct: 25, control_pct: 25, threshold: 10000, n_neighbors: 5, l2_normalize: false, diagnostics: true}
-  - {treated_pct: 25, control_pct: 25, threshold: 10000, n_neighbors: 10, l2_normalize: false, diagnostics: true}
-  - {treated_pct: 25, control_pct: 25, threshold: 1250, n_neighbors: 5, l2_normalize: false}
-  - {treated_pct: 25, control_pct: 25, threshold: 40000, n_neighbors: 5, l2_normalize: false}
+  - {treated_pct: 25, control_pct: 25, threshold: 1000000, n_neighbors: 5, num_hash_tables: 0, diagnostics: true}
+  - {treated_pct: 25, control_pct: 25, threshold: 1000000, n_neighbors: 20, num_hash_tables: 0}
+  - {treated_pct: 25, control_pct: 25, threshold: 1000000, n_neighbors: 50, num_hash_tables: 0, diagnostics: true}
+  # Done 2026-11-30 (L2 normalization off vs on; see README):
+  # - {treated_pct: 25, control_pct: 25, threshold: 10000, n_neighbors: 5}
+  # - {treated_pct: 25, control_pct: 25, threshold: 10000, n_neighbors: 5 / 10, l2_normalize: false, diagnostics: true}
+  # - {treated_pct: 25, control_pct: 25, threshold: 1250 / 40000, n_neighbors: 5, l2_normalize: false}
   # Done 2026-11-30 (n_neighbors 10 and bucketing sweeps; see README):
   # - {treated_pct: 25, control_pct: 25, threshold: 10000, n_neighbors: 5, diagnostics: true}
   # - {treated_pct: 25, control_pct: 25, threshold: 10000, n_neighbors: 10, diagnostics: true}

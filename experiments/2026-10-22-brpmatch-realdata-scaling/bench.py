@@ -7,8 +7,9 @@
      across runs.
   3. Runs: for each entry in config `runs`, keep a deterministic hash-based
      share of treated and of controls (person_id mod 100; sets size and ratio),
-     match with the given rebucket threshold, bucket_length_multiplier and
-     n_neighbors (a run that fails is reported and skipped), and report match
+     match with the given rebucket threshold, bucket_length_multiplier,
+     n_neighbors and num_hash_tables (0 = one bucket per exact-match group; a
+     run that fails is reported and skipped), and report match
      rate, covariate balance (SMD computed in Spark, not via match_summary(),
      which collects the whole cohort to the driver), bucket stats, wall time,
      and diagnostics on the unmatched:
@@ -297,7 +298,11 @@ def run(r):
     # when a run sets it, so other runs work with any brpmatch version.
     l2 = r.get("l2_normalize")
     extra = {} if l2 is None else {"l2_normalize": l2}
-    label = f"[run t{tp}% c{cp}% thr{thr} k{k_nn} m{mult:g}{'' if l2 in (None, True) else ' noL2'}]"
+    # num_hash_tables 0: no random projections, so the bucket is just the
+    # exact-match group (no LSH bucketing at all).
+    n_hash = r.get("num_hash_tables", cfg.get("num_hash_tables", 4))
+    label = (f"[run t{tp}% c{cp}% thr{thr} k{k_nn} m{mult:g}"
+             f"{'' if l2 in (None, True) else ' noL2'}{' nobucket' if n_hash == 0 else ''}]")
     sub = feats.filter(
         ((F.col("treat__treat") == 1) & keep_share("person_id__id", tp))
         | ((F.col("treat__treat") == 0) & keep_share("person_id__id", cp))
@@ -312,6 +317,7 @@ def run(r):
         ratio_k=cfg.get("ratio_k", 1),
         with_replacement=cfg.get("with_replacement", False),
         n_neighbors=k_nn,
+        num_hash_tables=n_hash,
         bucket_length_multiplier=mult,
         num_patients_trigger_rebucket=thr,
         seed=cfg.get("seed", 42),
@@ -333,7 +339,9 @@ def run(r):
     # a base length above 1 only splits people by the sign of each projection,
     # and finer buckets come only from rebucketing at the threshold.
     base_len = 5 * (n_t + n_c) ** (-1 / feat_dim) * mult
-    if l2 is False:
+    if n_hash == 0:
+        print(f"{label} [buckets] no LSH bucketing: one bucket per exact-match group")
+    elif l2 is False:
         print(f"{label} [buckets] base bucket length {base_len:.2f} x data spread "
               f"({feat_dim} features; no L2 normalization)")
     else:
