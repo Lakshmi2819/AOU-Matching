@@ -226,8 +226,25 @@ def compare_matchit(sub, units, pairs, path, cols, label):
               f"save_pairs on this cluster first)", flush=True)
         return
     spark = sub.sparkSession
-    mp = spark.createDataFrame(pd.read_csv(path, dtype="int64"))
-    x = sub.select(F.col("person_id__id").cast("long").alias("pid"), "treat__treat", *cols).cache()
+    pdf = pd.read_csv(path, dtype="int64")
+    if list(pdf.columns) != ["treated_id", "control_id"]:
+        raise ValueError(f"{path}: expected columns treated_id, control_id; got {len(pdf.columns)} "
+                         f"other columns (rerun matchit-realdata)")
+    mp = spark.createDataFrame(pdf)
+    x = sub.select(F.col("person_id__id").cast("long").alias("pid"), "treat__treat",
+                   "exact_match__group", *cols).cache()
+
+    # The file must describe this subset: every pair a treated and a control
+    # of the same exact-match group. Anything else means misaligned ids.
+    t_ok = x.filter(F.col("treat__treat") == 1).select(F.col("pid").alias("treated_id"),
+                                                       F.col("exact_match__group").alias("g_t"))
+    c_ok = x.filter(F.col("treat__treat") == 0).select(F.col("pid").alias("control_id"),
+                                                       F.col("exact_match__group").alias("g_c"))
+    n_ok = mp.join(t_ok, "treated_id").join(c_ok, "control_id").filter(F.col("g_t") == F.col("g_c")).count()
+    n_mp = len(pdf)
+    if n_ok != n_mp:
+        raise ValueError(f"{path}: only {share(n_ok, n_mp)} pairs are a treated and a control of "
+                         f"the same exact-match group in this subset (rerun matchit-realdata)")
 
     # Whitening W (pseudo-inverse square root of the covariance), so the
     # Mahalanobis distance is |(x_t - x_c) W|; one-hot columns are collinear.

@@ -39,7 +39,7 @@ for (k in names(cfg$sql_params)) {
 con <- pick_connection()
 on.exit(try(DBI::dbDisconnect(con, shutdown = TRUE), silent = TRUE), add = TRUE)
 t0 <- Sys.time()
-dat <- DBI::dbGetQuery(con, sql)
+dat <- as.data.frame(DBI::dbGetQuery(con, sql))  # BigQuery returns a tibble
 dat <- dat[order(dat$person_id), ]
 dat$treat <- as.integer(dat$treatment)  # SQL column is "treatment": TREAT is reserved in BigQuery
 for (c in num_cols) dat[[c]] <- as.numeric(dat[[c]])
@@ -139,7 +139,10 @@ for (r in cfg$runs) {
   if (length(r$save_pairs)) {
     mm <- m$match.matrix[, 1]
     mm <- mm[!is.na(mm)]
-    pairs <- data.frame(treated_id = d[names(mm), "person_id"], control_id = d[mm, "person_id"])
+    ids <- trimws(format(d$person_id, scientific = FALSE))  # no 1e+06, no padding
+    pairs <- data.frame(treated_id = ids[match(names(mm), rownames(d))],
+                        control_id = ids[match(mm, rownames(d))])
+    stopifnot(!anyNA(pairs))
     dir.create(dirname(r$save_pairs), recursive = TRUE, showWarnings = FALSE)
     write.csv(pairs, r$save_pairs, row.names = FALSE)
     cat(sprintf("%s pairs for %s matched treated written to %s (row-level; stays on this machine)\n",
